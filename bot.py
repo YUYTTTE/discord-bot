@@ -8,6 +8,7 @@
 - Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
 """
 import asyncio
+import math
 import json
 import os
 import random
@@ -473,6 +474,46 @@ async def slash_rest(interaction: discord.Interaction):
 @bot.tree.command(name="排行榜", description="這個伺服器前 5 名")
 async def slash_rank(interaction: discord.Interaction):
     await interaction.response.send_message(rank_text(interaction.guild.id if interaction.guild else 0))
+
+
+def synthesis_text(amount: int, rate_pct: float, target: int) -> str:
+    """Calculate synthesis odds: 5 base petals per try, rate_pct% success each try."""
+    if amount < 5:
+        return f"你只有 {amount} 個花瓣，合成一次要 5 個，還差 {5 - amount} 個喔"
+    rate = rate_pct / 100
+    tries = amount // 5
+    leftover = amount % 5
+    expected = tries * rate
+    prob_one = 1 - (1 - rate) ** tries
+    # P(at least `target` successes) via binomial
+    prob_target = 0.0
+    for k in range(target, tries + 1):
+        prob_target += math.comb(tries, k) * (rate ** k) * ((1 - rate) ** (tries - k))
+    need_for_target = math.ceil(target * 5 / rate) if rate > 0 else 0
+    lines = [
+        f"🌸 合成計算：{amount} 個花瓣，成功率 {rate_pct:g}%",
+        f"可以合成 {tries} 次（用掉 {tries * 5} 個，剩 {leftover} 個）",
+        f"大概可以合出 {expected:.2f} 個（期望值）",
+        f"至少合出 1 個的機率：{prob_one * 100:.2f}%",
+        f"至少合出 {target} 個的機率：{prob_target * 100:.2f}%",
+        f"想穩穩拿到 {target} 個，大概需要 {need_for_target} 個花瓣",
+    ]
+    return "\n".join(lines)
+
+
+@bot.command(name="合成", aliases=["synth", "craft"])
+async def synth_prefix(ctx: commands.Context, amount: int = 0, rate: float = 2.0, target: int = 1):
+    """!合成 <花瓣數量> [成功率%] [目標數量]"""
+    if amount <= 0:
+        await ctx.send("用法：`!合成 <花瓣數量> [成功率%] [目標數量]`，例如：`!合成 215 2` 或 `!合成 215 2 3`")
+        return
+    await ctx.send(synthesis_text(amount, rate, target))
+
+
+@bot.tree.command(name="合成", description="算算合成大概可以合出幾個")
+@app_commands.describe(數量="你現在有多少個花瓣", 成功率="每次合成的成功率 %，預設 2", 目標="想合出幾個，預設 1")
+async def slash_synth(interaction: discord.Interaction, 數量: int, 成功率: float = 2.0, 目標: int = 1):
+    await interaction.response.send_message(synthesis_text(數量, 成功率, 目標))
 
 
 if __name__ == "__main__":
