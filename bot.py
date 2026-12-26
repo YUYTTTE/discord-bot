@@ -195,7 +195,10 @@ YTDL_OPTS = {
 }
 if os.path.exists("/tmp/cookies.txt"):
     YTDL_OPTS["cookiefile"] = "/tmp/cookies.txt"
-FFMPEG_OPTS = {"options": "-vn"}
+FFMPEG_OPTS = {
+    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
+    "options": "-vn",
+}
 
 
 def _try_search(opts: dict, query: str) -> dict | None:
@@ -248,8 +251,20 @@ async def play_next(ctx: commands.Context):
     voice = ctx.voice_client
     if not voice:
         return
-    source = discord.FFmpegPCMAudio(track["url"], **FFMPEG_OPTS)
-    voice.play(source, after=lambda e: asyncio.run_coroutine_threadsafe(play_next(ctx), bot.loop))
+
+    def _after(e):
+        if e:
+            print(f"播放出錯：{e}")
+        asyncio.run_coroutine_threadsafe(play_next(ctx), bot.loop)
+
+    try:
+        source = discord.FFmpegPCMAudio(track["url"], **FFMPEG_OPTS)
+        voice.play(source, after=_after)
+        print(f"開始播放：{track['title']}，語音連線中：{voice.is_connected()}，正在播：{voice.is_playing()}")
+    except Exception as e:
+        print(f"播放失敗：{track['title']} {e}")
+        await ctx.send(f"播放失敗：{track['title']}，換一首試試")
+        return
     await ctx.send(f"正在播放：{track['title']}")
 
 
