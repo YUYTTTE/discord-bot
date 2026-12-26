@@ -290,8 +290,10 @@ async def play_next(ctx: commands.Context):
         print(f"用本機檔案播放：{filepath}")
     else:
         print("下載失敗，改用串流網址播放")
+    # 本機檔案不能用 -reconnect（那是給網路串流的，ffmpeg 會報 Option not found 直接開不了檔案）
+    play_opts = {"options": "-vn"} if filepath else FFMPEG_OPTS
     try:
-        source = discord.FFmpegPCMAudio(src, **FFMPEG_OPTS)
+        source = discord.FFmpegPCMAudio(src, **play_opts)
         voice.play(source, after=_after)
         print(f"開始播放：{track['title']}，語音連線中：{voice.is_connected()}，正在播：{voice.is_playing()}")
     except Exception as e:
