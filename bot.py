@@ -170,6 +170,18 @@ async def on_message(message: discord.Message):
 
 # ---------- 播歌 ----------
 
+# YouTube cookies（可選）：Railway 被 YouTube 當機器人擋時才需要
+# 做法：把瀏覽器匯出的 cookies.txt 轉成 base64，填到 Railway Variables 的 YOUTUBE_COOKIES_B64
+import base64 as _b64
+_COOKIES_B64 = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
+if _COOKIES_B64:
+    try:
+        with open("/tmp/cookies.txt", "wb") as _f:
+            _f.write(_b64.b64decode(_COOKIES_B64))
+        print("已載入 YouTube cookies")
+    except Exception as _e:
+        print(f"YouTube cookies 載入失敗：{_e}")
+
 YTDL_OPTS = {
     "format": "bestaudio/best",
     "quiet": True,
@@ -181,23 +193,48 @@ YTDL_OPTS = {
     # YouTube 現在要解 JS 驗證才拿得到音訊，沒開這個會卡在「正在找」
     "remote_components": ["ejs:github"],
 }
+if os.path.exists("/tmp/cookies.txt"):
+    YTDL_OPTS["cookiefile"] = "/tmp/cookies.txt"
 FFMPEG_OPTS = {"options": "-vn"}
 
 
-def search_track(query: str) -> dict | None:
-    try:
-        with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
-            info = ydl.extract_info(query, download=False)
-        if "entries" in info:
-            info = info["entries"][0]
-        url = info.get("url")
-        if not url:
-            print(f"找歌失敗：{query} 沒有音訊網址")
-            return None
-        return {"title": info.get("title", query), "url": url, "webpage": info.get("webpage_url", "")}
-    except Exception as e:
-        print(f"找歌失敗：{query} {e}")
+def _try_search(opts: dict, query: str) -> dict | None:
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(query, download=False)
+    if "entries" in info:
+        entries = [e for e in info["entries"] if e]
+        # 搜尋結果一個一個試，第一個拿不到音訊就換下一個
+        for entry in entries[:5]:
+            url = entry.get("url")
+            if url:
+                return {"title": entry.get("title", query), "url": url, "webpage": entry.get("webpage_url", "")}
         return None
+    url = info.get("url")
+    if not url:
+        return None
+    return {"title": info.get("title", query), "url": url, "webpage": info.get("webpage_url", "")}
+
+
+def search_track(query: str) -> dict | None:
+    # Railway 的 IP 常被 YouTube 當機器人擋，一種 player_client 被擋就換下一種
+    attempts = [
+        dict(YTDL_OPTS),
+        {**YTDL_OPTS, "extractor_args": {"youtube": {"player_client": ["web", "tv"]}}},
+        {**YTDL_OPTS, "extractor_args": {"youtube": {"player_client": ["tv"]}}},
+    ]
+    last_err = None
+    for opts in attempts:
+        try:
+            result = _try_search(opts, query)
+            if result:
+                return result
+            print(f"找歌失敗：{query} 這種方式沒有音訊網址")
+        except Exception as e:
+            last_err = e
+            print(f"找歌失敗：{query} {e}")
+    if last_err:
+        print(f"找歌全部失敗：{query} {last_err}")
+    return None
 
 
 async def play_next(ctx: commands.Context):
