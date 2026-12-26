@@ -134,7 +134,8 @@ async def on_message(message: discord.Message):
     text = message.content.strip()
 
     # 指令優先：! 開頭、或是 @機顏 後面接 ! 指令時，直接跑指令，不要先回自動回覆
-    clean = re.sub(r"<@!?\d+>\s*", "", text).strip()
+    # 只去掉開頭 @機顏 的那一個提及，內容裡要 @ 別人要留著，不然 !說話 @人會失效
+    clean = re.sub(r"^<@!?\d+>\s*", "", text, count=1).strip()
     if clean.startswith("!"):
         # 把 @ 拿掉後再跑指令，這樣 @機顏 !play 也能用
         message.content = clean
@@ -596,9 +597,10 @@ async def say_prefix(ctx: commands.Context, *, text: str = ""):
 
 
 @bot.tree.command(name="說話", description="讓機顏替你說話")
-@app_commands.describe(內容="想讓機顏說的話")
-async def slash_say(interaction: discord.Interaction, 內容: str):
-    await interaction.response.send_message(內容[:1900])
+@app_commands.describe(內容="想讓機顏說的話", 提及="想 @ 的人，選了會在開頭 @ 他")
+async def slash_say(interaction: discord.Interaction, 內容: str, 提及: discord.Member | None = None):
+    text = f"{提及.mention} {內容}" if 提及 else 內容
+    await interaction.response.send_message(text[:1900])
 
 
 if __name__ == "__main__":
