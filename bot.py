@@ -210,12 +210,38 @@ def _try_search(opts: dict, query: str) -> dict | None:
         for entry in entries[:5]:
             url = entry.get("url")
             if url:
-                return {"title": entry.get("title", query), "url": url, "webpage": entry.get("webpage_url", "")}
+                return {"title": entry.get("title", query), "url": url, "webpage": entry.get("webpage_url", ""), "id": entry.get("id", "")}
         return None
     url = info.get("url")
     if not url:
         return None
-    return {"title": info.get("title", query), "url": url, "webpage": info.get("webpage_url", "")}
+    return {"title": info.get("title", query), "url": url, "webpage": info.get("webpage_url", ""), "id": info.get("id", "")}
+
+
+def download_track(track: dict) -> str | None:
+    """先把音訊下載成本機檔案再播：串流網址在 Railway 上常常播出靜音，下載成本機檔最穩"""
+    import glob
+    vid = (track.get("id") or "song").replace("/", "_")
+    outdir = "/tmp/music"
+    os.makedirs(outdir, exist_ok=True)
+    existing = glob.glob(f"{outdir}/{vid}.*")
+    if existing:
+        return existing[0]
+    opts = dict(YTDL_OPTS)
+    opts["format"] = "bestaudio/best"
+    opts["outtmpl"] = f"{outdir}/{vid}.%(ext)s"
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([track.get("webpage") or track["url"]])
+    except Exception as e:
+        print(f"下載失敗：{track.get('title')} {e}")
+        return None
+    files = glob.glob(f"{outdir}/{vid}.*")
+    if not files:
+        print(f"下載失敗：{track.get('title')} 找不到檔案")
+        return None
+    print(f"下載完成：{track.get('title')} -> {files[0]}")
+    return files[0]
 
 
 def search_track(query: str) -> dict | None:
@@ -257,8 +283,15 @@ async def play_next(ctx: commands.Context):
             print(f"播放出錯：{e}")
         asyncio.run_coroutine_threadsafe(play_next(ctx), bot.loop)
 
+    # 先下載成本機檔案再播，串流直接播在 Railway 上會沒聲音
+    filepath = await asyncio.to_thread(download_track, track)
+    src = filepath or track["url"]
+    if filepath:
+        print(f"用本機檔案播放：{filepath}")
+    else:
+        print("下載失敗，改用串流網址播放")
     try:
-        source = discord.FFmpegPCMAudio(track["url"], **FFMPEG_OPTS)
+        source = discord.FFmpegPCMAudio(src, **FFMPEG_OPTS)
         voice.play(source, after=_after)
         print(f"開始播放：{track['title']}，語音連線中：{voice.is_connected()}，正在播：{voice.is_playing()}")
     except Exception as e:
