@@ -1,0 +1,430 @@
+"""
+Coco Discord 機器人：自動回覆 + 播歌 + AI 聊天（選填）+ RPG 打怪升級
+- 指令前綴：!
+- 自動回覆：見 replies.json，可自己加關鍵字
+- AI 回覆：私訊或 @Coco 時，沒有命中關鍵字就用 AI 回，需在 .env 填 AI_API_KEY
+- 播歌：!play <歌名或 YouTube 連結>，需機器人在語音頻道
+- RPG：!角色、!打怪、!休息、!排行榜，資料存在 rpg.json
+- Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
+"""
+import asyncio
+import json
+import os
+import random
+import re
+import time
+from pathlib import Path
+
+import aiohttp
+import discord
+import yt_dlp
+from discord.ext import commands
+from dotenv import load_dotenv
+
+load_dotenv()
+TOKEN = os.getenv("DISCORD_TOKEN")
+# AI 回覆（選填）：沒有填就不會用 AI，只用 replies.json 的關鍵字回覆
+# OpenAI：去 platform.openai.com 拿 key，AI_MODEL=gpt-4o-mini（要儲值付費）
+# Gemini（免費額度）：去 aistudio.google.com 拿 key，
+#   AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+#   AI_MODEL=gemini-3.5-flash-lite
+AI_API_KEY = os.getenv("AI_API_KEY") or os.getenv("OPENAI_API_KEY")
+AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+AI_MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite")
+BASE = Path(__file__).parent
+
+with open(BASE / "replies.json", encoding="utf-8") as f:
+    REPLIES = json.load(f)
+
+intents = discord.Intents.default()
+intents.message_content = True
+intents.guilds = True
+intents.voice_states = True
+
+bot = commands.Bot(command_prefix=commands.when_mentioned_or("!"), intents=intents)
+
+# 每個伺服器一條播放佇列
+queues: dict[int, list[dict]] = {}
+now_playing: dict[int, dict] = {}
+
+CITIES = ["台北", "桃園", "花蓮", "台中", "台南", "高雄", "新竹", "基隆", "宜蘭", "台東"]
+
+
+async def ai_reply(user_text: str) -> str | None:
+    """用 OpenAI 相容的 API 回覆；沒有設定 AI_API_KEY 就回 None。"""
+    if not AI_API_KEY:
+        return None
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{AI_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {AI_API_KEY}"},
+                json={
+                    "model": AI_MODEL,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "你是 Coco，一個 Discord 機器人，銀色長髮、貓耳、藍眼睛。用繁體中文回覆，可愛、親切、簡短，1 到 3 句話就好。不知道的事就說不知道，不要亂編別人的私事或性向，也不要編不存在的事實。",
+                        },
+                        {"role": "user", "content": user_text},
+                    ],
+                    "temperature": 0.8,
+                    "max_tokens": 300,
+                },
+                timeout=30,
+            ) as r:
+                if r.status != 200:
+                    body = await r.text()
+                    print(f"AI 失敗：{r.status} {body[:500]}")
+                    return None
+                data = await r.json()
+        reply = data["choices"][0]["message"]["content"].strip()
+        return reply[:1900] if reply else None
+    except Exception as e:
+        print(f"AI 失敗：{e}")
+        return None
+
+
+async def fetch_weather(city: str) -> str | None:
+    """用 wttr.in 查天氣，不用申請 API key。"""
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"https://wttr.in/{city}?format=j1&lang=zh-tw", timeout=10) as r:
+                if r.status != 200:
+                    return None
+                data = await r.json()
+        cur = data["current_condition"][0]
+        area = data["nearest_area"][0]["areaName"][0]["value"]
+        return (
+            f"{area}現在 {cur['temp_C']} 度，{cur['lang_zh-tw'][0]['value']}，"
+            f"體感 {cur['FeelsLikeC']} 度，濕度 {cur['humidity']}%，"
+            f"今天最高 {data['weather'][0]['maxtempC']} 度、最低 {data['weather'][0]['mintempC']} 度"
+        )
+    except Exception:
+        return None
+
+
+@bot.event
+async def on_ready():
+    print(f"已上線：{bot.user}（{bot.user.id}）")
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+
+    text = message.content.strip()
+
+    # 指令優先：! 開頭、或是 @Coco 後面接 ! 指令時，直接跑指令，不要先回自動回覆
+    clean = re.sub(r"<@!?\d+>\s*", "", text).strip()
+    if clean.startswith("!"):
+        # 把 @ 拿掉後再跑指令，這樣 @Coco !play 也能用
+        message.content = clean
+        await bot.process_commands(message)
+        return
+
+    # 天氣問句優先處理：例如「台北天氣如何」「花蓮天氣」
+    if "天氣" in text:
+        city = next((c for c in CITIES if c in text), "台北")
+        weather = await fetch_weather(city)
+        if weather:
+            await message.channel.send(weather + "喔")
+        else:
+            await message.channel.send("抱歉，我現在查不到天氣，晚點再問我一次喔")
+        return
+
+    # replies.json 的關鍵字自動回覆
+    for keyword, reply in REPLIES.get("keywords", {}).items():
+        if keyword in text:
+            await message.channel.send(reply)
+            break
+    else:
+        # 沒有命中關鍵字時，若是私訊或被 @，先用 AI 回（有設 AI_API_KEY 才用），
+        # 沒有 AI 就回一句通用回覆
+        if isinstance(message.channel, discord.DMChannel) or bot.user in message.mentions:
+            reply = await ai_reply(clean or text)
+            await message.channel.send(reply or REPLIES.get("fallback", "嗨，我在喔，你想聊什麼呢？"))
+
+    # 指令已經在上面處理過了，這裡不用再跑一次，不然 @Coco 玩 這種話會被誤當成指令
+
+
+# ---------- 播歌 ----------
+
+YTDL_OPTS = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "noplaylist": True,
+    "default_search": "ytsearch",
+    "extract_flat": False,
+    # yt-dlp 預設只用 deno，不開 node 就會抓不到 YouTube 格式、播了沒聲音
+    "js_runtimes": {"node": {}},
+}
+FFMPEG_OPTS = {"options": "-vn"}
+
+
+def search_track(query: str) -> dict | None:
+    with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
+        info = ydl.extract_info(query, download=False)
+    if "entries" in info:
+        info = info["entries"][0]
+    return {"title": info.get("title", query), "url": info["url"], "webpage": info.get("webpage_url", "")}
+
+
+async def play_next(ctx: commands.Context):
+    guild_id = ctx.guild.id if ctx.guild else 0
+    queue = queues.get(guild_id, [])
+    if not queue:
+        now_playing.pop(guild_id, None)
+        return
+    track = queue.pop(0)
+    now_playing[guild_id] = track
+    voice = ctx.voice_client
+    if not voice:
+        return
+    source = discord.FFmpegPCMAudio(track["url"], **FFMPEG_OPTS)
+    voice.play(source, after=lambda e: asyncio.run_coroutine_threadsafe(play_next(ctx), bot.loop))
+    await ctx.send(f"正在播放：{track['title']}")
+
+
+@bot.command(name="join")
+async def join(ctx: commands.Context):
+    """!join：機器人加入你所在的語音頻道"""
+    if not ctx.author.voice:
+        await ctx.send("你先進一個語音頻道，我再過去喔")
+        return
+    await ctx.author.voice.channel.connect()
+    await ctx.send("我來了！")
+
+
+@bot.command(name="play")
+async def play(ctx: commands.Context, *, query: str):
+    """!play <歌名或連結>：加入佇列並播放"""
+    if not ctx.guild:
+        await ctx.send("播歌要在伺服器的語音頻道用喔")
+        return
+    if not ctx.voice_client:
+        if not ctx.author.voice:
+            await ctx.send("你先進一個語音頻道，我再過去播歌喔")
+            return
+        await ctx.author.voice.channel.connect()
+    await ctx.send(f"正在找：{query}")
+    track = await asyncio.to_thread(search_track, query)
+    if not track:
+        await ctx.send("找不到這首歌，換個關鍵字試試")
+        return
+    queues.setdefault(ctx.guild.id, []).append(track)
+    if ctx.voice_client.is_playing() or ctx.voice_client.is_paused():
+        await ctx.send(f"已加入佇列：{track['title']}")
+    else:
+        await play_next(ctx)
+
+
+@bot.command(name="skip")
+async def skip(ctx: commands.Context):
+    """!skip：跳過目前這首"""
+    if ctx.voice_client and ctx.voice_client.is_playing():
+        ctx.voice_client.stop()
+        await ctx.send("跳過囉")
+    else:
+        await ctx.send("現在沒有在播歌")
+
+
+@bot.command(name="queue")
+async def show_queue(ctx: commands.Context):
+    """!queue：看目前的播放佇列"""
+    if not ctx.guild:
+        return
+    q = queues.get(ctx.guild.id, [])
+    current = now_playing.get(ctx.guild.id)
+    lines = []
+    if current:
+        lines.append(f"正在播：{current['title']}")
+    for i, t in enumerate(q, 1):
+        lines.append(f"{i}. {t['title']}")
+    await ctx.send("\n".join(lines) if lines else "佇列是空的")
+
+
+@bot.command(name="pause")
+async def pause(ctx: commands.Context):
+    if ctx.voice_client and ctx.voice_client.is_playing():
+        ctx.voice_client.pause()
+        await ctx.send("暫停了")
+
+
+@bot.command(name="resume")
+async def resume(ctx: commands.Context):
+    if ctx.voice_client and ctx.voice_client.is_paused():
+        ctx.voice_client.resume()
+        await ctx.send("繼續播")
+
+
+@bot.command(name="stop")
+async def stop(ctx: commands.Context):
+    """!stop：停止並清空佇列"""
+    if not ctx.guild:
+        return
+    queues[ctx.guild.id] = []
+    if ctx.voice_client:
+        ctx.voice_client.stop()
+    await ctx.send("停了，佇列也清掉了")
+
+
+@bot.command(name="leave")
+async def leave(ctx: commands.Context):
+    """!leave：機器人離開語音頻道"""
+    if ctx.voice_client:
+        await ctx.voice_client.disconnect()
+        await ctx.send("掰掰～")
+
+
+# ---------- RPG 打怪升級 ----------
+
+RPG_FILE = BASE / "rpg.json"
+MONSTERS = [
+    {"name": "史萊姆", "hp": 20, "atk": 3, "xp": 20, "gold": 10},
+    {"name": "哥布林", "hp": 35, "atk": 5, "xp": 35, "gold": 20},
+    {"name": "野狼", "hp": 50, "atk": 7, "xp": 50, "gold": 30},
+    {"name": "骷髏兵", "hp": 80, "atk": 10, "xp": 80, "gold": 50},
+    {"name": "巨魔", "hp": 120, "atk": 14, "xp": 120, "gold": 80},
+    {"name": "巨龍", "hp": 200, "atk": 20, "xp": 200, "gold": 150},
+]
+
+
+def load_rpg() -> dict:
+    try:
+        with open(RPG_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_rpg(data: dict) -> None:
+    with open(RPG_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def rpg_key(ctx: commands.Context) -> str:
+    guild_id = ctx.guild.id if ctx.guild else 0
+    return f"{guild_id}:{ctx.author.id}"
+
+
+def get_player(ctx: commands.Context, data: dict) -> dict:
+    key = rpg_key(ctx)
+    player = data.get(key)
+    if not player:
+        player = {
+            "name": ctx.author.display_name,
+            "level": 1, "xp": 0, "gold": 0,
+            "hp": 100, "max_hp": 100, "atk": 10,
+            "kills": 0, "deaths": 0, "last_fight": 0,
+        }
+        data[key] = player
+    player["name"] = ctx.author.display_name
+    return player
+
+
+def xp_needed(level: int) -> int:
+    return 100 * level
+
+
+def fmt_player(p: dict) -> str:
+    return (
+        f"🎮 {p['name']}（Lv.{p['level']}）\n"
+        f"❤️ 血量：{p['hp']}/{p['max_hp']}　⚔️ 攻擊：{p['atk']}\n"
+        f"✨ 經驗：{p['xp']}/{xp_needed(p['level'])}　💰 金幣：{p['gold']}\n"
+        f"⚔️ 打敗：{p['kills']} 隻　💀 陣亡：{p['deaths']} 次"
+    )
+
+
+@bot.command(name="角色", aliases=["char", "profile"])
+async def rpg_profile(ctx: commands.Context):
+    """!角色：查看或建立你的角色"""
+    data = load_rpg()
+    player = get_player(ctx, data)
+    save_rpg(data)
+    await ctx.send(fmt_player(player))
+
+
+@bot.command(name="打怪", aliases=["fight", "hunt"])
+async def rpg_fight(ctx: commands.Context):
+    """!打怪：打一隻怪，贏了拿經驗和金幣，輸了會扣金幣"""
+    data = load_rpg()
+    player = get_player(ctx, data)
+    now = time.time()
+    if now - player.get("last_fight", 0) < 15:
+        await ctx.send(f"打太快了，再等 {int(15 - (now - player['last_fight']))} 秒喔")
+        return
+    player["last_fight"] = now
+    if player["hp"] <= 0:
+        player["hp"] = player["max_hp"]
+
+    pool = MONSTERS[: min(2 + player["level"] // 2, len(MONSTERS))]
+    monster = dict(random.choice(pool))
+    monster_hp = monster["hp"]
+    logs = [f"⚔️ {player['name']} 遇到了 {monster['name']}！（血量 {monster_hp}，攻擊 {monster['atk']}）"]
+
+    while player["hp"] > 0 and monster_hp > 0:
+        dmg = max(1, player["atk"] + random.randint(0, 5))
+        monster_hp -= dmg
+        logs.append(f"你打了 {monster['name']} {dmg} 點傷害，牠剩 {max(0, monster_hp)} 血")
+        if monster_hp <= 0:
+            break
+        mdmg = max(1, monster["atk"] + random.randint(0, 3))
+        player["hp"] -= mdmg
+        logs.append(f"{monster['name']} 打了你 {mdmg} 點傷害，你剩 {max(0, player['hp'])} 血")
+
+    if monster_hp <= 0:
+        player["kills"] += 1
+        player["xp"] += monster["xp"]
+        player["gold"] += monster["gold"]
+        logs.append(f"🎉 打贏了！+{monster['xp']} 經驗、+{monster['gold']} 金幣")
+        while player["xp"] >= xp_needed(player["level"]):
+            player["xp"] -= xp_needed(player["level"])
+            player["level"] += 1
+            player["max_hp"] += 20
+            player["atk"] += 3
+            player["hp"] = player["max_hp"]
+            player["gold"] += 20
+            logs.append(f"🆙 升級了！現在 Lv.{player['level']}，攻擊 {player['atk']}、血量上限 {player['max_hp']}，+20 金幣")
+    else:
+        player["deaths"] += 1
+        lost = min(10, player["gold"])
+        player["gold"] -= lost
+        player["hp"] = player["max_hp"]
+        logs.append(f"💀 你被 {monster['name']} 打倒了……扣 {lost} 金幣，休息後血量回滿了")
+
+    save_rpg(data)
+    await ctx.send("\n".join(logs[-12:]) + "\n" + fmt_player(player))
+
+
+@bot.command(name="休息", aliases=["rest", "heal"])
+async def rpg_rest(ctx: commands.Context):
+    """!休息：血量回滿"""
+    data = load_rpg()
+    player = get_player(ctx, data)
+    player["hp"] = player["max_hp"]
+    save_rpg(data)
+    await ctx.send(f"😴 {player['name']} 休息好了，血量回滿了！（{player['hp']}/{player['max_hp']}）")
+
+
+@bot.command(name="排行榜", aliases=["rank", "top"])
+async def rpg_rank(ctx: commands.Context):
+    """!排行榜：這個伺服器前 5 名"""
+    data = load_rpg()
+    guild_id = str(ctx.guild.id) if ctx.guild else "0"
+    players = [p for k, p in data.items() if k.startswith(guild_id + ":")]
+    if not players:
+        await ctx.send("還沒有人玩過，打 `!角色` 建立角色，再打 `!打怪` 開始吧！")
+        return
+    players.sort(key=lambda p: (p["level"], p["xp"]), reverse=True)
+    lines = ["🏆 排行榜"]
+    for i, p in enumerate(players[:5], 1):
+        lines.append(f"{i}. {p['name']}　Lv.{p['level']}　{p['xp']} 經驗　{p['gold']} 金幣　打敗 {p['kills']} 隻")
+    await ctx.send("\n".join(lines))
+
+
+if __name__ == "__main__":
+    if not TOKEN:
+        raise SystemExit("找不到 DISCORD_TOKEN，請先在 .env 填好 Token 再執行")
+    bot.run(TOKEN)
