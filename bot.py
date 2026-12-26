@@ -582,6 +582,25 @@ async def slash_fortune(interaction: discord.Interaction):
     await interaction.response.send_message(f"{interaction.user.display_name} 的今日運勢：\n{result}")
 
 
+@bot.command(name="說話", aliases=["say", "speak"])
+async def say_prefix(ctx: commands.Context, *, text: str = ""):
+    """!說話 <內容>：讓機顏替你說出這句話"""
+    if not text.strip():
+        await ctx.send("用法：`!說話 <內容>`，例如：`!說話 大家早安！`")
+        return
+    try:
+        await ctx.message.delete()
+    except Exception:
+        pass
+    await ctx.send(text[:1900])
+
+
+@bot.tree.command(name="說話", description="讓機顏替你說話")
+@app_commands.describe(內容="想讓機顏說的話")
+async def slash_say(interaction: discord.Interaction, 內容: str):
+    await interaction.response.send_message(內容[:1900])
+
+
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("找不到 DISCORD_TOKEN，請先在 .env 填好 Token 再執行")
