@@ -188,8 +188,8 @@ YTDL_OPTS = {
     "noplaylist": True,
     "default_search": "ytsearch",
     "extract_flat": False,
-    # yt-dlp 預設只用 deno，不開 node 就會抓不到 YouTube 格式、播了沒聲音
-    "js_runtimes": {"node": {}},
+    # yt-dlp 解 YouTube JS 驗證需要 JS runtime，deno 和 node 都試
+    "js_runtimes": {"deno": {}, "node": {}},
     # YouTube 現在要解 JS 驗證才拿得到音訊，沒開這個會卡在「正在找」
     "remote_components": ["ejs:github"],
 }
