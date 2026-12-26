@@ -8,6 +8,7 @@
 - Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
 """
 import asyncio
+from datetime import datetime, timezone, timedelta
 import math
 import json
 import os
@@ -516,6 +517,41 @@ async def slash_synth(interaction: discord.Interaction, 數量: int, 成功率: 
     await interaction.response.send_message(synthesis_text(數量, 成功率, 目標))
 
 
+FORTUNE_FILE = BASE / "fortune.json"
+
+
+def today_str() -> str:
+    # 用台北時間的日期，每天 00:00 重置
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+
+
+def load_fortune() -> dict:
+    try:
+        with open(FORTUNE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_fortune(data: dict) -> None:
+    with open(FORTUNE_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def draw_fortune_for(user_id, guild_id):
+    """每天只能抽一次，回傳 (文字, 是否為今天第一次抽)"""
+    data = load_fortune()
+    key = f"{guild_id or 0}:{user_id}"
+    today = today_str()
+    entry = data.get(key)
+    if entry and entry.get("date") == today:
+        return f"你今天已經抽過了喔，明天再來吧喵～\n今天的運勢是：\n{entry['result']}", False
+    result = draw_fortune()
+    data[key] = {"date": today, "result": result}
+    save_fortune(data)
+    return result, True
+
+
 FORTUNES = [
     ("🎉 大吉", 5, "今天運氣爆棚！想做的事都去試試吧，抽卡、打怪、合成都會順順的喵～"),
     ("✨ 中吉", 15, "運氣不錯喔，今天適合出門打怪、挑戰一下平常不敢做的事"),
@@ -536,13 +572,15 @@ def draw_fortune() -> str:
 
 @bot.command(name="抽獎", aliases=["fortune", "omikuji"])
 async def fortune_prefix(ctx: commands.Context):
-    """!抽獎：抽一個今日運勢"""
-    await ctx.send(f"{ctx.author.display_name} 的今日運勢：\n{draw_fortune()}")
+    """!抽獎：抽一個今日運勢，每天一次"""
+    result, _ = draw_fortune_for(ctx.author.id, ctx.guild.id if ctx.guild else 0)
+    await ctx.send(f"{ctx.author.display_name} 的今日運勢：\n{result}")
 
 
 @bot.tree.command(name="抽獎", description="抽一個今日運勢，大吉還是大凶？")
 async def slash_fortune(interaction: discord.Interaction):
-    await interaction.response.send_message(f"{interaction.user.display_name} 的今日運勢：\n{draw_fortune()}")
+    result, _ = draw_fortune_for(interaction.user.id, interaction.guild.id if interaction.guild else 0)
+    await interaction.response.send_message(f"{interaction.user.display_name} 的今日運勢：\n{result}")
 
 
 if __name__ == "__main__":
