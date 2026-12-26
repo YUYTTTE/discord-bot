@@ -178,16 +178,26 @@ YTDL_OPTS = {
     "extract_flat": False,
     # yt-dlp 預設只用 deno，不開 node 就會抓不到 YouTube 格式、播了沒聲音
     "js_runtimes": {"node": {}},
+    # YouTube 現在要解 JS 驗證才拿得到音訊，沒開這個會卡在「正在找」
+    "remote_components": ["ejs:github"],
 }
 FFMPEG_OPTS = {"options": "-vn"}
 
 
 def search_track(query: str) -> dict | None:
-    with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
-        info = ydl.extract_info(query, download=False)
-    if "entries" in info:
-        info = info["entries"][0]
-    return {"title": info.get("title", query), "url": info["url"], "webpage": info.get("webpage_url", "")}
+    try:
+        with yt_dlp.YoutubeDL(YTDL_OPTS) as ydl:
+            info = ydl.extract_info(query, download=False)
+        if "entries" in info:
+            info = info["entries"][0]
+        url = info.get("url")
+        if not url:
+            print(f"找歌失敗：{query} 沒有音訊網址")
+            return None
+        return {"title": info.get("title", query), "url": url, "webpage": info.get("webpage_url", "")}
+    except Exception as e:
+        print(f"找歌失敗：{query} {e}")
+        return None
 
 
 async def play_next(ctx: commands.Context):
