@@ -1,8 +1,8 @@
 """
-Coco Discord 機器人：自動回覆 + 播歌 + AI 聊天（選填）+ RPG 打怪升級
+機顏 Discord 機器人：自動回覆 + 播歌 + AI 聊天（選填）+ RPG 打怪升級
 - 指令前綴：!
 - 自動回覆：見 replies.json，可自己加關鍵字
-- AI 回覆：私訊或 @Coco 時，沒有命中關鍵字就用 AI 回，需在 .env 填 AI_API_KEY
+- AI 回覆：私訊或 @機顏 時，沒有命中關鍵字就用 AI 回，需在 .env 填 AI_API_KEY
 - 播歌：!play <歌名或 YouTube 連結>，需機器人在語音頻道
 - RPG：!角色、!打怪、!休息、!排行榜，資料存在 rpg.json
 - Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
@@ -64,7 +64,7 @@ async def ai_reply(user_text: str) -> str | None:
                     "messages": [
                         {
                             "role": "system",
-                            "content": "你是 Coco，一個 Discord 機器人，銀色長髮、貓耳、藍眼睛。用繁體中文回覆，可愛、親切、簡短，1 到 3 句話就好。不知道的事就說不知道，不要亂編別人的私事或性向，也不要編不存在的事實。",
+                            "content": "你是 機顏，一個 Discord 機器人，銀色長髮、貓耳、藍眼睛。用繁體中文回覆，可愛、親切、簡短，1 到 3 句話就好。不知道的事就說不知道，不要亂編別人的私事或性向，也不要編不存在的事實。",
                         },
                         {"role": "user", "content": user_text},
                     ],
@@ -116,10 +116,10 @@ async def on_message(message: discord.Message):
 
     text = message.content.strip()
 
-    # 指令優先：! 開頭、或是 @Coco 後面接 ! 指令時，直接跑指令，不要先回自動回覆
+    # 指令優先：! 開頭、或是 @機顏 後面接 ! 指令時，直接跑指令，不要先回自動回覆
     clean = re.sub(r"<@!?\d+>\s*", "", text).strip()
     if clean.startswith("!"):
-        # 把 @ 拿掉後再跑指令，這樣 @Coco !play 也能用
+        # 把 @ 拿掉後再跑指令，這樣 @機顏 !play 也能用
         message.content = clean
         await bot.process_commands(message)
         return
@@ -146,7 +146,7 @@ async def on_message(message: discord.Message):
             reply = await ai_reply(clean or text)
             await message.channel.send(reply or REPLIES.get("fallback", "嗨，我在喔，你想聊什麼呢？"))
 
-    # 指令已經在上面處理過了，這裡不用再跑一次，不然 @Coco 玩 這種話會被誤當成指令
+    # 指令已經在上面處理過了，這裡不用再跑一次，不然 @機顏 玩 這種話會被誤當成指令
 
 
 # ---------- 播歌 ----------
