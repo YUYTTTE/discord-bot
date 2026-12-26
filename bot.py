@@ -8,6 +8,7 @@
 - Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
 """
 import asyncio
+from types import SimpleNamespace
 from datetime import datetime, timezone, timedelta
 import math
 import json
@@ -601,6 +602,37 @@ async def say_prefix(ctx: commands.Context, *, text: str = ""):
 async def slash_say(interaction: discord.Interaction, 內容: str, 提及: discord.Member | None = None):
     text = f"{提及.mention} {內容}" if 提及 else 內容
     await interaction.response.send_message(text[:1900])
+
+
+@bot.tree.command(name="play", description="播歌：輸入歌名或 YouTube 影片網址")
+@app_commands.describe(歌曲="歌名或 YouTube 影片網址")
+async def slash_play(interaction: discord.Interaction, 歌曲: str):
+    if not interaction.guild:
+        await interaction.response.send_message("播歌要在伺服器的語音頻道用喔")
+        return
+    if not interaction.user.voice:
+        await interaction.response.send_message("你先進一個語音頻道，我再過去播歌喔")
+        return
+    await interaction.response.defer()
+    voice = interaction.guild.voice_client
+    if not voice:
+        voice = await interaction.user.voice.channel.connect()
+    await interaction.followup.send(f"正在找：{歌曲}")
+    track = await asyncio.to_thread(search_track, 歌曲)
+    if not track:
+        await interaction.followup.send("找不到這首歌，換個歌名或 YouTube 連結試試")
+        return
+    queues.setdefault(interaction.guild.id, []).append(track)
+    if voice.is_playing() or voice.is_paused():
+        await interaction.followup.send(f"已加入佇列：{track['title']}")
+    else:
+        # 重用原本 !play 的播放邏輯，用一個簡單的物件代替 ctx
+        fake_ctx = SimpleNamespace(
+            guild=interaction.guild,
+            voice_client=voice,
+            send=interaction.followup.send,
+        )
+        await play_next(fake_ctx)
 
 
 if __name__ == "__main__":
