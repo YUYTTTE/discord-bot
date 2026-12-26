@@ -516,6 +516,35 @@ async def slash_synth(interaction: discord.Interaction, 數量: int, 成功率: 
     await interaction.response.send_message(synthesis_text(數量, 成功率, 目標))
 
 
+FORTUNES = [
+    ("🎉 大吉", 5, "今天運氣爆棚！想做的事都去試試吧，抽卡、打怪、合成都會順順的喵～"),
+    ("✨ 中吉", 15, "運氣不錯喔，今天適合出門打怪、挑戰一下平常不敢做的事"),
+    ("🌸 小吉", 25, "小小的好運在等你，今天會有開心的小事發生"),
+    ("🍀 吉", 30, "平穩順利的一天，照著平常的節奏走就好"),
+    ("🌙 末吉", 15, "運氣普普通通，慢慢來也沒關係，好事在後頭"),
+    ("🌧️ 凶", 8, "今天要小心一點喔，重要的事先緩緩，休息一下再出發"),
+    ("💥 大凶", 2, "嗚…今天運氣不太好，別灰心，明天會更好的，喵陪你"),
+]
+
+
+def draw_fortune() -> str:
+    names = [f[0] for f in FORTUNES]
+    weights = [f[1] for f in FORTUNES]
+    pick = random.choices(FORTUNES, weights=weights, k=1)[0]
+    return f"{pick[0]}！\n{pick[2]}"
+
+
+@bot.command(name="抽獎", aliases=["fortune", "omikuji"])
+async def fortune_prefix(ctx: commands.Context):
+    """!抽獎：抽一個今日運勢"""
+    await ctx.send(f"{ctx.author.display_name} 的今日運勢：\n{draw_fortune()}")
+
+
+@bot.tree.command(name="抽獎", description="抽一個今日運勢，大吉還是大凶？")
+async def slash_fortune(interaction: discord.Interaction):
+    await interaction.response.send_message(f"{interaction.user.display_name} 的今日運勢：\n{draw_fortune()}")
+
+
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("找不到 DISCORD_TOKEN，請先在 .env 填好 Token 再執行")
