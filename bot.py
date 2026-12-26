@@ -18,6 +18,7 @@ from pathlib import Path
 import aiohttp
 import discord
 import yt_dlp
+from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -107,6 +108,20 @@ async def fetch_weather(city: str) -> str | None:
 @bot.event
 async def on_ready():
     print(f"已上線：{bot.user}（{bot.user.id}）")
+    try:
+        await bot.tree.sync()
+        print("斜線指令已同步")
+    except Exception as e:
+        print(f"斜線指令同步失敗：{e}")
+
+
+@bot.tree.command(name="頭貼", description="顯示頭貼")
+@app_commands.describe(使用者="想看誰的頭貼，沒填就看自己的")
+async def avatar_command(interaction: discord.Interaction, 使用者: discord.Member | None = None):
+    user = 使用者 or interaction.user
+    embed = discord.Embed(title=f"{user.display_name} 的頭貼", color=0xFFB6C1)
+    embed.set_image(url=user.display_avatar.url)
+    await interaction.response.send_message(embed=embed)
 
 
 @bot.event
@@ -304,66 +319,37 @@ def save_rpg(data: dict) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def rpg_key(ctx: commands.Context) -> str:
-    guild_id = ctx.guild.id if ctx.guild else 0
-    return f"{guild_id}:{ctx.author.id}"
+def rpg_key(guild_id, user_id) -> str:
+    return f"{guild_id or 0}:{user_id}"
 
 
-def get_player(ctx: commands.Context, data: dict) -> dict:
-    key = rpg_key(ctx)
+def get_player(user_id, display_name, guild_id, data: dict) -> dict:
+    key = rpg_key(guild_id, user_id)
     player = data.get(key)
     if not player:
         player = {
-            "name": ctx.author.display_name,
+            "name": display_name,
             "level": 1, "xp": 0, "gold": 0,
             "hp": 100, "max_hp": 100, "atk": 10,
             "kills": 0, "deaths": 0, "last_fight": 0,
         }
         data[key] = player
-    player["name"] = ctx.author.display_name
+    player["name"] = display_name
     return player
 
 
-def xp_needed(level: int) -> int:
-    return 100 * level
-
-
-def fmt_player(p: dict) -> str:
-    return (
-        f"🎮 {p['name']}（Lv.{p['level']}）\n"
-        f"❤️ 血量：{p['hp']}/{p['max_hp']}　⚔️ 攻擊：{p['atk']}\n"
-        f"✨ 經驗：{p['xp']}/{xp_needed(p['level'])}　💰 金幣：{p['gold']}\n"
-        f"⚔️ 打敗：{p['kills']} 隻　💀 陣亡：{p['deaths']} 次"
-    )
-
-
-@bot.command(name="角色", aliases=["char", "profile"])
-async def rpg_profile(ctx: commands.Context):
-    """!角色：查看或建立你的角色"""
-    data = load_rpg()
-    player = get_player(ctx, data)
-    save_rpg(data)
-    await ctx.send(fmt_player(player))
-
-
-@bot.command(name="打怪", aliases=["fight", "hunt"])
-async def rpg_fight(ctx: commands.Context):
-    """!打怪：打一隻怪，贏了拿經驗和金幣，輸了會扣金幣"""
-    data = load_rpg()
-    player = get_player(ctx, data)
+def do_fight(player: dict) -> str:
+    """Run one fight, mutate player, return the result text."""
     now = time.time()
     if now - player.get("last_fight", 0) < 15:
-        await ctx.send(f"打太快了，再等 {int(15 - (now - player['last_fight']))} 秒喔")
-        return
+        return f"打太快了，再等 {int(15 - (now - player['last_fight']))} 秒喔"
     player["last_fight"] = now
     if player["hp"] <= 0:
         player["hp"] = player["max_hp"]
-
     pool = MONSTERS[: min(2 + player["level"] // 2, len(MONSTERS))]
     monster = dict(random.choice(pool))
     monster_hp = monster["hp"]
     logs = [f"⚔️ {player['name']} 遇到了 {monster['name']}！（血量 {monster_hp}，攻擊 {monster['atk']}）"]
-
     while player["hp"] > 0 and monster_hp > 0:
         dmg = max(1, player["atk"] + random.randint(0, 5))
         monster_hp -= dmg
@@ -373,7 +359,6 @@ async def rpg_fight(ctx: commands.Context):
         mdmg = max(1, monster["atk"] + random.randint(0, 3))
         player["hp"] -= mdmg
         logs.append(f"{monster['name']} 打了你 {mdmg} 點傷害，你剩 {max(0, player['hp'])} 血")
-
     if monster_hp <= 0:
         player["kills"] += 1
         player["xp"] += monster["xp"]
@@ -393,16 +378,59 @@ async def rpg_fight(ctx: commands.Context):
         player["gold"] -= lost
         player["hp"] = player["max_hp"]
         logs.append(f"💀 你被 {monster['name']} 打倒了……扣 {lost} 金幣，休息後血量回滿了")
+    return "\n".join(logs[-12:]) + "\n" + fmt_player(player)
 
+
+def rank_text(guild_id) -> str:
+    data = load_rpg()
+    gid = str(guild_id) if guild_id else "0"
+    players = [p for k, p in data.items() if k.startswith(gid + ":")]
+    if not players:
+        return "還沒有人玩過，打 `/角色` 建立角色，再打 `/打怪` 開始吧！"
+    players.sort(key=lambda p: (p["level"], p["xp"]), reverse=True)
+    lines = ["🏆 排行榜"]
+    for i, p in enumerate(players[:5], 1):
+        lines.append(f"{i}. {p['name']}　Lv.{p['level']}　{p['xp']} 經驗　{p['gold']} 金幣　打敗 {p['kills']} 隻")
+    return "\n".join(lines)
+
+
+def xp_needed(level: int) -> int:
+    return 100 * level
+
+
+def fmt_player(p: dict) -> str:
+    return (
+        f"🎮 {p['name']}（Lv.{p['level']}）\n"
+        f"❤️ 血量：{p['hp']}/{p['max_hp']}　⚔️ 攻擊：{p['atk']}\n"
+        f"✨ 經驗：{p['xp']}/{xp_needed(p['level'])}　💰 金幣：{p['gold']}\n"
+        f"⚔️ 打敗：{p['kills']} 隻　💀 陣亡：{p['deaths']} 次"
+    )
+
+
+@bot.command(name="角色", aliases=["char", "profile"])
+async def rpg_profile(ctx: commands.Context):
+    """!角色：查看或建立你的角色"""
+    data = load_rpg()
+    player = get_player(ctx.author.id, ctx.author.display_name, ctx.guild.id if ctx.guild else 0, data)
     save_rpg(data)
-    await ctx.send("\n".join(logs[-12:]) + "\n" + fmt_player(player))
+    await ctx.send(fmt_player(player))
+
+
+@bot.command(name="打怪", aliases=["fight", "hunt"])
+async def rpg_fight(ctx: commands.Context):
+    """!打怪：打一隻怪，贏了拿經驗和金幣，輸了會扣金幣"""
+    data = load_rpg()
+    player = get_player(ctx.author.id, ctx.author.display_name, ctx.guild.id if ctx.guild else 0, data)
+    result = do_fight(player)
+    save_rpg(data)
+    await ctx.send(result)
 
 
 @bot.command(name="休息", aliases=["rest", "heal"])
 async def rpg_rest(ctx: commands.Context):
     """!休息：血量回滿"""
     data = load_rpg()
-    player = get_player(ctx, data)
+    player = get_player(ctx.author.id, ctx.author.display_name, ctx.guild.id if ctx.guild else 0, data)
     player["hp"] = player["max_hp"]
     save_rpg(data)
     await ctx.send(f"😴 {player['name']} 休息好了，血量回滿了！（{player['hp']}/{player['max_hp']}）")
@@ -411,17 +439,40 @@ async def rpg_rest(ctx: commands.Context):
 @bot.command(name="排行榜", aliases=["rank", "top"])
 async def rpg_rank(ctx: commands.Context):
     """!排行榜：這個伺服器前 5 名"""
+    await ctx.send(rank_text(ctx.guild.id if ctx.guild else 0))
+
+
+# ---------- RPG 斜線指令：/角色、/打怪、/休息、/排行榜（跟 ! 指令共用同一份 rpg.json） ----------
+
+@bot.tree.command(name="角色", description="查看或建立你的角色")
+async def slash_profile(interaction: discord.Interaction):
     data = load_rpg()
-    guild_id = str(ctx.guild.id) if ctx.guild else "0"
-    players = [p for k, p in data.items() if k.startswith(guild_id + ":")]
-    if not players:
-        await ctx.send("還沒有人玩過，打 `!角色` 建立角色，再打 `!打怪` 開始吧！")
-        return
-    players.sort(key=lambda p: (p["level"], p["xp"]), reverse=True)
-    lines = ["🏆 排行榜"]
-    for i, p in enumerate(players[:5], 1):
-        lines.append(f"{i}. {p['name']}　Lv.{p['level']}　{p['xp']} 經驗　{p['gold']} 金幣　打敗 {p['kills']} 隻")
-    await ctx.send("\n".join(lines))
+    player = get_player(interaction.user.id, interaction.user.display_name, interaction.guild.id if interaction.guild else 0, data)
+    save_rpg(data)
+    await interaction.response.send_message(fmt_player(player))
+
+
+@bot.tree.command(name="打怪", description="打一隻怪，贏了拿經驗和金幣")
+async def slash_fight(interaction: discord.Interaction):
+    data = load_rpg()
+    player = get_player(interaction.user.id, interaction.user.display_name, interaction.guild.id if interaction.guild else 0, data)
+    result = do_fight(player)
+    save_rpg(data)
+    await interaction.response.send_message(result)
+
+
+@bot.tree.command(name="休息", description="血量回滿")
+async def slash_rest(interaction: discord.Interaction):
+    data = load_rpg()
+    player = get_player(interaction.user.id, interaction.user.display_name, interaction.guild.id if interaction.guild else 0, data)
+    player["hp"] = player["max_hp"]
+    save_rpg(data)
+    await interaction.response.send_message(f"😴 {player['name']} 休息好了，血量回滿了！（{player['hp']}/{player['max_hp']}）")
+
+
+@bot.tree.command(name="排行榜", description="這個伺服器前 5 名")
+async def slash_rank(interaction: discord.Interaction):
+    await interaction.response.send_message(rank_text(interaction.guild.id if interaction.guild else 0))
 
 
 if __name__ == "__main__":
