@@ -291,9 +291,14 @@ async def play_next(ctx: commands.Context):
     else:
         print("下載失敗，改用串流網址播放")
     # 本機檔案不能用 -reconnect（那是給網路串流的，ffmpeg 會報 Option not found 直接開不了檔案）
-    play_opts = {"options": "-vn"} if filepath else FFMPEG_OPTS
+    # 下載的 webm 本身就是 opus，改用 FFmpegOpusAudio 直接傳 opus 封包，
+    # 跳過 PCM 再轉 Opus 那一步（Railway 上那步可能在出靜音）
     try:
-        source = discord.FFmpegPCMAudio(src, **play_opts)
+        if filepath:
+            source = await discord.FFmpegOpusAudio.from_probe(filepath, method="fallback")
+            print(f"用 Opus 直傳播放：{filepath}")
+        else:
+            source = discord.FFmpegPCMAudio(src, **FFMPEG_OPTS)
         voice.play(source, after=_after)
         print(f"開始播放：{track['title']}，語音連線中：{voice.is_connected()}，正在播：{voice.is_playing()}")
     except Exception as e:
