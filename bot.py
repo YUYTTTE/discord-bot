@@ -4,7 +4,7 @@
 - 自動回覆：見 replies.json，可自己加關鍵字
 - AI 回覆：私訊或 @機顏 時，沒有命中關鍵字就用 AI 回，需在 .env 填 AI_API_KEY
 - 播歌：!play <歌名或 YouTube 連結>，需機器人在語音頻道
-- RPG：!角色、!打怪、!休息、!排行榜，資料存在 rpg.json；在伺服器聊天也能拿經驗（60 秒一次，+1~3 經驗）
+- RPG：!角色、!打怪、!休息、!排行榜，資料存在 rpg.json；在伺服器聊天也能拿經驗（15 秒一次，+1~3 經驗）
 - Token 請放在 .env 的 DISCORD_TOKEN，絕對不要寫死在程式裡、也不要傳給別人
 """
 import asyncio
@@ -137,7 +137,7 @@ async def on_message(message: discord.Message):
     # 指令優先：! 開頭、或是 @機顏 後面接 ! 指令時，直接跑指令，不要先回自動回覆
     # 只去掉開頭 @機顏 的那一個提及，內容裡要 @ 別人要留著，不然 !說話 @人會失效
     clean = re.sub(r"^<@!?\d+>\s*", "", text, count=1).strip()
-    # 聊天加經驗：不是指令的訊息才算，60 秒最多一次，升級了會在頻道說一聲
+    # 聊天加經驗：不是指令的訊息才算，15 秒最多一次，升級了會在頻道說一聲
     if not clean.startswith("!"):
         level_up = grant_chat_xp(message)
         if level_up:
@@ -450,13 +450,13 @@ def get_player(user_id, display_name, guild_id, data: dict) -> dict:
 
 
 def grant_chat_xp(message: discord.Message) -> str | None:
-    """在伺服器裡聊天拿經驗：每 60 秒最多一次，+1~3 經驗，升級跟打怪一樣加攻擊、血量、金幣"""
+    """在伺服器裡聊天拿經驗：每 15 秒最多一次，+1~3 經驗，升級跟打怪一樣加攻擊、血量、金幣"""
     if not message.guild:
         return None
     data = load_rpg()
     player = get_player(message.author.id, message.author.display_name, message.guild.id, data)
     now = time.time()
-    if now - player.get("last_chat_xp", 0) < 60:
+    if now - player.get("last_chat_xp", 0) < 15:
         return None
     player["last_chat_xp"] = now
     player["xp"] += random.randint(1, 3)
