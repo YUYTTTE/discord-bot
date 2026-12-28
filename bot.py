@@ -36,6 +36,10 @@ AI_API_KEY = os.getenv("AI_API_KEY") or os.getenv("OPENAI_API_KEY")
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 AI_MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite")
 BASE = Path(__file__).parent
+# 角色／抽獎資料存放位置：Railway 掛 Volume 時設 DATA_DIR=/data，
+# 沒設就跟以前一樣放在程式旁邊。Volume 裡的檔案重新部署也不會被清掉。
+DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE)))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 with open(BASE / "replies.json", encoding="utf-8") as f:
     REPLIES = json.load(f)
@@ -406,7 +410,7 @@ async def leave(ctx: commands.Context):
 
 # ---------- RPG 打怪升級 ----------
 
-RPG_FILE = BASE / "rpg.json"
+RPG_FILE = DATA_DIR / "rpg.json"
 MONSTERS = [
     {"name": "史萊姆", "hp": 20, "atk": 3, "xp": 20, "gold": 10},
     {"name": "哥布林", "hp": 35, "atk": 5, "xp": 35, "gold": 20},
@@ -652,7 +656,7 @@ async def slash_synth(interaction: discord.Interaction, 數量: int, 成功率: 
     await interaction.response.send_message(synthesis_text(數量, 成功率, 目標))
 
 
-FORTUNE_FILE = BASE / "fortune.json"
+FORTUNE_FILE = DATA_DIR / "fortune.json"
 
 
 def today_str() -> str:
